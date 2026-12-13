@@ -1,0 +1,293 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Board Viewer Online</title>
+<meta name="description" content="Open and inspect BRD, BDV, FZ and CAD boardview files directly in your browser. Find components, highlight electrical nets, and explore both sides of a PCB with zoom, rotation, and mirroring.">
+<meta name="keywords" content="board viewer online, boardview viewer, BRD2, BRD, BDV, FZ, CAD, PCB boardview, circuit board, electronics repair, component search">
+<meta name="robots" content="index, follow">
+<meta name="theme-color" content="#0c1520">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Board Viewer Online">
+<meta property="og:description" content="Explore your PCB boardview files, inspect component pins, and highlight electrical nets directly in your browser.">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Board Viewer Online">
+<meta name="twitter:description" content="Open PCB boardview files locally in your browser and explore PCB components and nets."><style>
+*{box-sizing:border-box}body{margin:0;background:#0c1520;color:#e5edf4;font:14px system-ui,sans-serif}header{padding:15px 18px;border-bottom:1px solid #324357}h1{font-size:19px;margin:0 0 4px}small,.muted{color:#a4b8ca}main{display:flex;flex-direction:column;height:calc(100dvh - 74px);min-height:450px}.bar{display:flex;gap:7px;padding:10px;flex-wrap:wrap;align-items:center;background:#152331}input,button{font:inherit;color:#e5edf4;background:#203346;border:1px solid #465b6f;padding:8px 11px;border-radius:7px}button{cursor:pointer}button:hover,button.active{background:#245e7c;border-color:#63bcf4}input{width:220px;max-width:100%}.body{display:flex;flex:1;min-height:0}#view{flex:1;min-width:0;position:relative;overflow:hidden}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}aside{width:300px;overflow:auto;padding:13px;border-left:1px solid #324357;background:#111e2c}h2{font-size:16px;margin:0 0 10px}.item{display:block;width:100%;text-align:left;margin:5px 0}.sel{border-color:#e8b14a;color:#ffdb8d}#status{position:absolute;bottom:12px;left:12px;pointer-events:none;background:#0d1825d9;padding:8px;border-radius:6px;font-size:12px}.hint{line-height:1.5;color:#a4b8ca}.chips{display:flex;gap:5px;flex-wrap:wrap}.chips button{font-size:12px}@media(max-width:750px){.body{flex-direction:column}aside{width:100%;height:180px;border-left:0;border-top:1px solid #324357}main{height:calc(100dvh - 74px)}.bar{gap:4px}button{padding:7px}input{width:170px}}
+
+[hidden]{display:none!important}textarea{width:100%;resize:vertical;background:#203346;color:#e5edf4;border:1px solid #465b6f;border-radius:7px;padding:8px;font:12px monospace}button:disabled,input:disabled{opacity:.45;cursor:not-allowed}
+#filePicker{background:#245e7c;border-color:#63bcf4;font-weight:600}
+#boardInfo{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#dropZone{position:absolute;inset:20px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;border:2px dashed #465b6f;border-radius:12px;background:#111e2c;text-align:center;padding:24px}
+#dropZone h2{margin:0;font-size:21px}#dropZone p{margin:0;max-width:400px;line-height:1.5}
+#dropZone button{background:#245e7c;border-color:#63bcf4}
+#dropZone.dragging,#view.dragging{outline:3px solid #63bcf4;outline-offset:-5px}
+#fileError{color:#ffc0b5;line-height:1.4;overflow-wrap:anywhere}
+#fileError:empty{display:none}
+</style></head><body><header><h1>Board Viewer Online</h1><small id="boardInfo">Open a local boardview file · No upload required</small></header><main><div class="bar"><input type="file" id="fileInput" accept=".brd,.brd2,.bdv,.fz,.cad,.gcd,.asc" hidden><button id="filePicker">Choose file</button><input id="q" placeholder="Component or net…" value=""><button id="find">Search</button><button id="top" class="active">Top</button><button id="bottom">Bottom</button><button id="rotate">Rotate 90°</button><button id="mirror">Mirror</button><button id="fit">Fit board</button><button id="plus">+</button><button id="minus">−</button><button id="clear">Clear</button></div><div class="body"><div id="view"><canvas id="c" aria-label="Interactive PCB boardview"></canvas><div id="status" role="status"></div>
+<div id="dropZone"><h2>Open a boardview</h2><p class="hint">Drag and drop a boardview file here, or choose one from your device.</p><button id="dropPicker">Choose file</button><small>Supported: BRD / BRD2, BDV, FZ, GenCAD and Mentor CAD. Encrypted FZ requires your own format key.</small></div></div><aside><h2 id="title">Board details</h2><div id="fileError" role="alert"></div><p id="boardNotice" class="hint" hidden></p><div id="fzKeyPanel" hidden><p class="hint">This FZ file is encrypted. Enter your authorized expanded RC6 key (44 hexadecimal 32-bit words). The key is used only in memory, never saved or uploaded.</p><textarea id="fzKey" rows="4" autocomplete="off" spellcheck="false" placeholder="44 hexadecimal words"></textarea><button id="fzRetry" class="item">Open encrypted FZ</button><button id="fzCancel" class="item">Cancel</button></div><div id="details"><p class="hint">Open a boardview file to inspect components and electrical nets.</p></div></aside></div></main>
+<script>
+let D=null;
+const c=document.querySelector('#c'),ctx=c.getContext('2d'),view=document.querySelector('#view'),q=document.querySelector('#q'),details=document.querySelector('#details'),title=document.querySelector('#title');
+let side=1,rotation=0,mirror=false,zoom=1,cx=0,cy=0,selected=null,net=null,W=1,H=1,scale=1;
+let names=new Map(), netParts=new Map(), netsByName=new Map();
+const controls=['q','find','top','bottom','rotate','mirror','fit','plus','minus','clear'].map(id=>document.getElementById(id));
+function setControls(enabled){controls.forEach(el=>el.disabled=!enabled)}
+setControls(false);
+function parseBRD2(text){
+  const lines=text.replace(/^\uFEFF/,'').split(/\r?\n/).map(l=>l.trim());
+  const keys=['BRDOUT','NETS','PARTS','PINS'];
+  const indices=keys.map(k=>lines.findIndex(l=>new RegExp('^'+k+':','i').test(l)));
+  if(indices.some((i,j)=>i<0||(j>0&&i<=indices[j-1]))) throw new Error('Unsupported file format. Expected a plain-text BRD2 boardview.');
+  const nails=lines.findIndex((l,i)=>i>indices[3]&&/^NAILS:/i.test(l));
+  const header=lines[indices[0]].split(/\s+/);
+  const width=Number(header[2]),height=Number(header[3]);
+  if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0) throw new Error('Invalid board dimensions.');
+  const row=(i,j)=>lines.slice(i+1,j).filter(Boolean).map(l=>l.split(/\s+/));
+  const outline=row(indices[0],indices[1]).map(r=>r.slice(0,2).map(Number));
+  const nets=Object.create(null);
+  row(indices[1],indices[2]).forEach(r=>{if(!/^\d+$/.test(r[0])||r.length<2)throw new Error('Invalid net record.');nets[Number(r[0])]=r.slice(1).join(' ');});
+  const rawParts=row(indices[2],indices[3]);
+  const pins=row(indices[3],nails<0?lines.length:nails).map(r=>r.slice(0,4).map(Number));
+  const counts=indices.map(i=>Number(lines[i].split(/\s+/)[1]));
+  if(counts[0]!==outline.length||counts[1]!==Object.keys(nets).length||counts[2]!==rawParts.length||counts[3]!==pins.length)throw new Error('Boardview section counts do not match the file contents.');
+  if(outline.length<3||outline.some(r=>r.length!==2||r.some(v=>!Number.isFinite(v)))||pins.some(r=>r.length!==4||r.some(v=>!Number.isFinite(v))))throw new Error('Invalid coordinates or pin records.');
+  const parts=rawParts.map((r,i)=>{
+    const v=r.slice(1).map(Number);
+    if(r.length!==7||v.some(n=>!Number.isFinite(n)))throw new Error('Invalid component record.');
+    const [x,y,x2,y2,start,side]=v,end=i+1<rawParts.length?Number(rawParts[i+1][5]):pins.length;
+    if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<start||end>pins.length)throw new Error('Invalid pin offsets.');
+    return [r[0],x,y,x2,y2,side,pins.slice(start,end)];
+  });
+  return {width,height,outline,nets,parts,pinCount:pins.length};
+}
+// Format readers implemented from public format documentation:
+// https://github.com/AlexeyInwerp/BoardRipper/tree/main/docs/formats
+// https://github.com/trace-boardviewer/trace-boardviewer/blob/main/docs/SUPPORT.md
+// https://github.com/OpenBoardView/OpenBoardView/tree/master/src/openboardview/FileFormats
+// No embedded vendor keys. All data stays in this browser.
+const MAX_BYTES=64*1024*1024, MAX_PINS=350000, MAX_PARTS=100000;
+function splitLines(t){return t.replace(/^\uFEFF/,'').split(/\r\n?|\n/).map(l=>l.trim()).filter(Boolean)}
+function textOf(bytes){
+  if(bytes[0]===255&&bytes[1]===254)return new TextDecoder('utf-16le').decode(bytes);
+  if(bytes[0]===254&&bytes[1]===255)return new TextDecoder('utf-16be').decode(bytes);
+  return new TextDecoder('utf-8').decode(bytes);
+}
+function numeric(v){const x=Number(String(v??'').replace(',','.'));return v!==undefined&&v!==''&&Number.isFinite(x)?x:NaN}
+function coord(v){return Number.isFinite(v)&&Math.abs(v)<1e10}
+function tokens(s){return (s.match(/"(?:[^"\\]|\\.)*"|'[^']*'|\S+/g)||[]).map(x=>x.replace(/^(['"])(.*)\1$/,'$2'))}
+function sideOf(v){return /^(?:2|B|BOTTOM|BOT)$/i.test(String(v))?2:/^(?:0|BOTH|THRU)$/i.test(String(v))?0:1}
+function makeBoard(format,records,outline=[],notice=''){
+  // Incoming geometry uses common world coordinates. Convert the bottom side
+  // into the existing viewer's BRD2 coordinate convention.
+  if(!records.size||records.size>MAX_PARTS)throw Error('No readable components or component limit exceeded.');
+  const all=[];let count=0;
+  for(const p of records.values()){count+=p.pins.length;if(count>MAX_PINS)throw Error('Pin limit exceeded.');for(const k of p.pins)if(coord(k.x)&&coord(k.y))all.push([k.x,k.y]);}
+  if(!all.length)throw Error('No readable pin coordinates.');
+  const actual=outline.length>=3&&outline.every(k=>coord(k[0])&&coord(k[1]));
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  for(const [x,y] of [...all,...(actual?outline:[])]){minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y)}
+  const margin=Math.max(20,Math.max(maxX-minX,maxY-minY)*.015);
+  if(!actual){outline=[[minX-margin,minY-margin],[maxX+margin,minY-margin],[maxX+margin,maxY+margin],[minX-margin,maxY+margin]];notice+=(notice?' ':'')+'Board outline estimated from pin positions.';}
+  minX-=margin;minY-=margin;maxX+=margin;maxY+=margin;
+  const width=Math.max(1,maxX-minX),height=Math.max(1,maxY-minY);
+  const nets=Object.create(null),netIds=new Map();nets[0]='N/C';
+  const netId=v=>{let n=String(v??'').trim();if(!n||/^(?:\(NC\)|N\/C|NC|\$NONE\$)$/i.test(n))return 0;if(!netIds.has(n)){const i=netIds.size+1;netIds.set(n,i);nets[i]=n;}return netIds.get(n)};
+  const parts=[];
+  for(const [name,p] of records){if(!p.pins.length)continue;const ps=p.side===2?2:1;
+    let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;const pins=[];
+    for(const k of p.pins){if(!coord(k.x)||!coord(k.y))throw Error('Invalid pin coordinate in '+name);const side=k.side===0?ps:(k.side||ps);const x=k.x-minX,y=k.y-minY;
+      const id=netId(k.net);pins.push([x,side===2?height-y:y,id,side,k.label||String(pins.length+1)]);
+      if(k.side===0){const opp=side===2?1:2;pins.push([x,opp===2?height-y:y,id,opp,k.label||String(pins.length)]);}
+      const py=ps===2?height-y:y;x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,py);y1=Math.max(y1,py)
+    }
+    parts.push([name,x0,y0,x1,y1,ps,pins]);
+  }
+  return {format,width,height,outline:outline.map(([x,y])=>[x-minX,y-minY]),nets,parts,pinCount:count,notice};
+}
+function recordPart(map,name,side=1){if(!name)return null;if(!map.has(name))map.set(name,{side,pins:[]});return map.get(name)}
+function addPin(part,x,y,net,label,side){if(!part||!coord(x)||!coord(y))throw Error('Invalid pin record.');part.pins.push({x,y,net,label,side});}
+function parseLegacyBRD(t,encoded=false){
+  const data=new Map();let key='';
+  for(const l of splitLines(t)){if(/^(str_length|var_data|format|pins1|pins2|nails):$/i.test(l)){key=l.slice(0,-1).toLowerCase();data.set(key,[])}else if(key)data.get(key).push(l);}
+  const raw=data.get('pins1'),rawPins=data.get('pins2'),outline=data.get('format');if(!raw||!rawPins||!outline)throw Error('Missing BRD sections.');
+  const parts=new Map(),owners=[],probes=new Map();
+  for(const l of raw){const r=tokens(l),f=Number(r[1]);if(r.length<3||!Number.isInteger(f))throw Error('Invalid BRD component.');const p=recordPart(parts,r[0],f&2?2:1);owners.push(p)}
+  for(const l of data.get('nails')||[]){const r=tokens(l);if(r.length<4)throw Error('Invalid BRD test point.');probes.set(r[0],r.slice(4).join(' '));const p=recordPart(parts,'TP:'+r[0],sideOf(r[3]));addPin(p,numeric(r[1]),numeric(r[2]),r.slice(4).join(' '),r[0],p.side)}
+  for(const l of rawPins){const r=tokens(l),p=owners[Number(r[3])-1];if(!p)throw Error('BRD pin references an unknown component.');addPin(p,numeric(r[0]),numeric(r[1]),r.slice(4).join(' ')||probes.get(r[2])||'',String(p.pins.length+1),p.side)}
+  return makeBoard(encoded?'Landrex / TestLink BRD (encoded)':'Landrex / TestLink BRD',parts,outline.map(l=>tokens(l).slice(0,2).map(numeric)));
+}
+function decodeLegacyBRD(bytes){const out=bytes.slice();for(let i=0;i<out.length;i++){const b=out[i];if(b!==0&&b!==10&&b!==13)out[i]=255-(((b<<2)|(b>>>6))&255)}return textOf(out)}
+function decodeBDV(bytes){const out=bytes.slice();let k=160;for(let i=0;i<out.length;i++){let b=out[i];if(b===13&&out[i+1]===10)k++;if(b!==0&&b!==10&&b!==13)out[i]=(k-b)&255;if(k>285)k=159}return textOf(out)}
+function parseHonhan(t,encoded=false){
+  const parts=new Map(),outline=[];let section='',part=null;
+  for(const l of splitLines(t)){
+    const h=l.match(/^<<([^>]+)>>$/);if(h){section=h[1].toLowerCase();part=null;continue;}
+    if(/^Board Outline Contour/i.test(l)){section='format.asc';continue}if(/^Part Pins List/i.test(l)){section='pins.asc';continue}if(/^Test Fixture Nails/i.test(l)){section='nails.asc';continue}
+    const r=tokens(l);
+    if(section==='format.asc'&&r.length>=2&&r.slice(0,2).every(v=>coord(numeric(v))))outline.push([numeric(r[0])*1000,numeric(r[1])*1000]);
+    if(section==='pins.asc'||/^Part\s+.+\s+\([TB]\)/i.test(l)){
+      const a=l.match(/^Part\s+(.+?)\s+\(([TB])\)/i);if(a){section='pins.asc';part=recordPart(parts,a[1].trim(),sideOf(a[2]));continue;}
+      if(part&&/^\d+$/.test(r[0])&&r.length>=6&&coord(numeric(r[2]))&&coord(numeric(r[3]))){let nn=r.slice(5);while(nn.length>1&&/^\d+(?:,\d+)*$/.test(nn[nn.length-1]))nn.pop();addPin(part,numeric(r[2])*1000,numeric(r[3])*1000,nn.join(' '),r[1],sideOf(r[4]));}
+    }
+    if((section==='nails.asc'||/^\$\d+\s/.test(l))&&/^\$\d+$/.test(r[0])){
+      const s=r.findIndex(v=>/^\([TB]\)$/i.test(v));const n=r.findIndex(v=>/^#\d+$/.test(v));if(s<0||n<0||!coord(numeric(r[1]))||!coord(numeric(r[2])))continue;
+      let nn=r.slice(n+1).filter(v=>v!=='.');if(nn.at(-1)?.toUpperCase()==='VIA')nn.pop();
+      const p=recordPart(parts,'TP:'+r[0].slice(1),sideOf(r[s].slice(1,-1)));addPin(p,numeric(r[1])*1000,numeric(r[2])*1000,nn.join(' '),'1',p.side);
+    }
+  }
+  return makeBoard(encoded?'Honhan BDV (encoded)':'Honhan BDV',parts,outline,'Outline arcs, when present, are approximated.');
+}
+function unitScale(v){return /^(?:MM|MILLIMETERS|MILLIMETRES|MM1000)$/i.test(v)?(v.toUpperCase()==='MM1000'?1/25.4:1000/25.4):/^(?:INCH|INCHES|IN)$/i.test(v)?1000:1}
+function parseMentor(t){
+  const parts=new Map();let units=1,p=null,currentPart='',currentNet='';let rows=splitLines(t.replace(/\s+-\r?\n\s+/g,' '));const u=rows.find(l=>/^B_UNITS\s/i.test(l));if(u)units=unitScale(tokens(u)[1]);
+  for(const l of rows){const r=tokens(l),k=r[0].toUpperCase();
+    if(k==='COMP'){currentPart=r[1];p=recordPart(parts,currentPart,r.length>=9?sideOf(r[7]):1);}
+    if(k==='C_PIN'&&p&&r.length>=9){let label=r[1].startsWith(currentPart+'-')?r[1].slice(currentPart.length+1):r[1].split('-').at(-1);addPin(p,numeric(r[2])*units,numeric(r[3])*units,r.slice(8).join(' '),label,sideOf(r[5]));}
+    if(k==='NET')currentNet=r.slice(1).join(' ');
+    if(k==='N_VIA'&&r.length>=5&&coord(numeric(r[1]))&&coord(numeric(r[2]))){let side=Number(r[4])===1?1:2;let via=recordPart(parts,'VIA:'+parts.size,side);addPin(via,numeric(r[1])*units,numeric(r[2])*units,currentNet,'1',side)}
+  }
+  return makeBoard('Mentor Neutral / Samsung CAD',parts,[],'Component pins use the absolute coordinates stored in the file.');
+}
+function parseGenCAD(t){
+  const shapes=new Map(),placements=[],connect=new Map(),outline=[];let section='',shape=null,comp=null,signal='',units=1;
+  for(const l of splitLines(t)){const r=tokens(l),k=r[0].toUpperCase();
+    if(k.startsWith('$END')){section='';continue}if(k.startsWith('$')){section=k.slice(1);continue}
+    if(section==='HEADER'&&k==='UNITS')units=unitScale(r[1]);
+    if(section==='BOARD'){
+      if(k==='LINE'||k==='ARC'){const a=r.slice(1,5).map(numeric);if(a.every(coord)){outline.push(a.slice(0,2),a.slice(2,4))}}
+      if(k==='RECTANGLE'){const a=r.slice(1,5).map(numeric);if(a.every(coord)){const [x,y,w,h]=a;outline.push([x,y],[x+w,y],[x+w,y+h],[x,y+h])}}
+    }
+    if(section==='SHAPES'){
+      if(k==='SHAPE'){shape=[];shapes.set(r[1],shape)}
+      if(k==='PIN'&&shape&&r.length>=5){shape.push({label:r[1],x:numeric(r[3]),y:numeric(r[4]),layer:r[5]})}
+    }
+    if(section==='COMPONENTS'){
+      if(k==='COMPONENT'){comp={name:r[1],x:0,y:0,side:1,angle:0,shape:'',mx:false,my:false};placements.push(comp)}
+      if(comp&&k==='PLACE'){comp.x=numeric(r[1]);comp.y=numeric(r[2])}
+      if(comp&&k==='LAYER')comp.side=sideOf(r[1]);
+      if(comp&&k==='ROTATION')comp.angle=numeric(r[1]);
+      if(comp&&k==='SHAPE'){comp.shape=r[1];const opts=r.slice(2).join(' ').toUpperCase();comp.mx=/MIRRORX(?:Y)?\b/.test(opts);comp.my=/MIRROR(?:X)?Y\b/.test(opts)}
+    }
+    if(section==='SIGNALS'){
+      if(k==='SIGNAL')signal=r.slice(1).join(' ');
+      if(k==='NODE'&&r.length>=3)connect.set(r[1]+'\0'+r[2],signal);
+    }
+  }
+  const parts=new Map();let missing=0,expanded=0;for(const c of placements){const pins=shapes.get(c.shape);if(!pins){missing++;continue;}expanded+=pins.length;if(expanded>MAX_PINS)throw Error('Expanded GenCAD pin limit exceeded.');const p=recordPart(parts,c.name,c.side),ang=c.angle*Math.PI/180,co=Math.cos(ang),si=Math.sin(ang);
+    for(const k of pins){const x=k.x*(c.mx?-1:1),y=k.y*(c.my?-1:1);addPin(p,(c.x+x*co-y*si)*units,(c.y+x*si+y*co)*units,connect.get(c.name+'\0'+k.label)||'',k.label,c.side);}
+  }
+  let notice='Shape pins are displayed as points; padstack geometry and routed copper are not rendered. Curved outlines may be approximated.';if(missing)notice+=' '+missing+' placements lacked a readable shape.';
+  return makeBoard('GenCAD',parts,outline.map(k=>k.map(v=>v*units)),notice);
+}
+function parseFZText(t){
+  let block='',head=[],rows=[],parts=new Map(),meta=new Map(),unitMM=/UNIT\s*:\s*MILLIMETERS/i.test(t);
+  for(const l of splitLines(t)){const r=l.split('!');if(r[0]==='A'){block=r[1];head=r.slice(1);continue;}if(r[0]!=='S')continue;const vals=r.slice(1);const data=Object.create(null);head.forEach((k,i)=>data[k]=vals[i]);if(block==='REFDES')meta.set(data.REFDES, data.MIRROR==='YES'?1:2);else if(block==='NET_NAME'||block==='TESTVIA')rows.push([block,data]);}
+  let span=0,minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;for(const [,r] of rows){let x=numeric(r.X),y=numeric(r.Y);if(coord(x)&&coord(y)){minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y)}}span=Math.max(maxX-minX,maxY-minY);const units=unitMM&&span<=700?1000/25.4:1;
+  let omitted=0;for(const [b,r] of rows){const x=numeric(r.X),y=numeric(r.Y);if(!coord(x)||!coord(y)){omitted++;continue}if(b==='TESTVIA'){const p=recordPart(parts,'TP:'+parts.size,sideOf(r.LOCATION));addPin(p,x*units,y*units,r.NET_NAME,r.PIN_NUMBER||'1',p.side);continue}
+    if(!r.REFDES||!meta.has(r.REFDES)){omitted++;continue}const p=recordPart(parts,r.REFDES,meta.get(r.REFDES));addPin(p,x*units,y*units,r.NET_NAME,r.PIN_NUMBER||r.PIN_NAME,p.side);
+  }
+  return makeBoard('FZ (ASUS)',parts,[],omitted?omitted+' unreadable or unplaced records omitted.':'');
+}
+function validZlib(b,i){return i+1<b.length&&(b[i]&15)===8&&(b[i]>>>4)<=7&&(((b[i]<<8)|b[i+1])%31===0)}
+async function inflatedText(bytes){
+  if(typeof DecompressionStream==='undefined')throw Error('This browser does not support offline DEFLATE. Use a recent Chrome, Edge, or Firefox.');
+  const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate')).getReader(),decoder=new TextDecoder();let out='',size=0;
+  try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>MAX_BYTES){await reader.cancel();throw Error('Expanded file exceeds 64 MiB.');}out+=decoder.decode(value,{stream:true});}return out+decoder.decode();}finally{reader.releaseLock();}
+}
+function parseExpandedKey(text){
+  const words=text.trim().split(/[\s,;{}]+/).filter(Boolean);
+  if(words.length!==44||words.some(w=>! /^(?:0x)?[0-9a-f]{1,8}$/i.test(w)))throw Error('Enter exactly 44 hexadecimal 32-bit words.');
+  return Uint32Array.from(words,w=>parseInt(w.replace(/^0x/i,''),16)>>>0);
+}
+async function rc6CFB8(bytes,roundKeys){
+  const rot=(v,k)=>(v<<(k&31))|(v>>>(32-(k&31)));
+  const feedback=new Uint8Array(16),view=new DataView(feedback.buffer),out=new Uint8Array(bytes.length);
+  for(let pos=0;pos<bytes.length;pos++){
+    let a=view.getUint32(0,true),b=(view.getUint32(4,true)+roundKeys[0])>>>0,c=view.getUint32(8,true),d=(view.getUint32(12,true)+roundKeys[1])>>>0;
+    for(let r=1;r<=20;r++){
+      const t=rot(Math.imul(b,(b*2+1)>>>0),5),u=rot(Math.imul(d,(d*2+1)>>>0),5);
+      const aa=(rot(a^t,u)+roundKeys[2*r])>>>0,cc=(rot(c^u,t)+roundKeys[2*r+1])>>>0;
+      a=b;b=cc;c=d;d=aa;
+    }
+    out[pos]=bytes[pos]^((a+roundKeys[42])&255);
+    feedback.copyWithin(0,1);feedback[15]=bytes[pos];if(pos>0&&pos%65536===0)await new Promise(resolve=>setTimeout(resolve,0));
+  }
+  return out;
+}
+async function parseFZ(bytes,key=null){
+  if(!validZlib(bytes,4)){
+    if(!key){const err=Error('Encrypted FZ: an authorized expanded format key is required.');err.needsFZKey=true;throw err;}
+    const expanded=parseExpandedKey(key);
+    const prefix=await rc6CFB8(bytes.subarray(0,6),expanded);
+    if(!validZlib(prefix,4)){expanded.fill(0);const err=Error('The supplied FZ key could not decode this file.');err.needsFZKey=true;throw err;}
+    bytes=await rc6CFB8(bytes,expanded);expanded.fill(0);
+  }
+  const n=bytes.length,footer=new DataView(bytes.buffer,bytes.byteOffset,n).getUint32(n-4,true);
+  const ends=[n-footer+4,n-footer,n-4,n].filter((v,i,a)=>v>4&&v<=n&&a.indexOf(v)===i);
+  for(const e of ends){try{return parseFZText(await inflatedText(bytes.slice(4,e)))}catch(err){if(String(err.message).includes('64 MiB'))throw err;}}
+  throw Error('FZ container could not be decompressed or contains unsupported records.');
+}
+async function parseBoardFile(bytes,name='',key=null){
+  if(bytes.length>MAX_BYTES)throw Error('File exceeds 64 MiB.');
+  if(validZlib(bytes,4))return await parseFZ(bytes,key);
+  const t=textOf(bytes);let b;
+  if(/^\s*\d*\s*BRDOUT:/im.test(t)&&/^NETS:/im.test(t)){b=parseBRD2(t);b.format='BRD2 / TOPTEST';return b;}
+  if(bytes[0]===0x23&&bytes[1]===0xe2&&bytes[2]===0x63&&bytes[3]===0x28)return parseLegacyBRD(decodeLegacyBRD(bytes),true);
+  if(/^\s*str_length:/im.test(t)&&/^\s*Pins1:/im.test(t))return parseLegacyBRD(t);
+  if(t.startsWith('dd:1.3?,r?-=bb'))return parseHonhan(decodeBDV(bytes),true);
+  if(/<<(?:format|pins|nails)\.asc>>|Part Pins List/i.test(t))return parseHonhan(t);
+  if(/^\s*\$HEADER\s*$/im.test(t)&&/^\s*\$COMPONENTS\s*$/im.test(t))return parseGenCAD(t);
+  if(/^\s*BOARD\s+.*OFFSET.*ORIENTATION/im.test(t)&&/^\s*C_PIN\s/im.test(t))return parseMentor(t);
+  if(/^A!REFDES!/im.test(t)&&/^A!NET_NAME!/im.test(t))return parseFZText(t);
+  if(validZlib(bytes,4)||/\.fz$/i.test(name))return await parseFZ(bytes,key);
+  throw Error('Unsupported boardview variant. Supported: BRD2, Landrex/TestLink BRD, Honhan BDV, FZ, GenCAD and Mentor/Samsung CAD. Cadence Allegro binary is not supported.');
+}
+
+function loadBoard(board,fileName){
+  D=board;
+  names=new Map(D.parts.map(p=>[p[0].toUpperCase(),p]));
+  netParts=new Map();D.parts.forEach(p=>p[6].forEach((pin,i)=>{if(pin[2]===0)return;if(!netParts.has(pin[2]))netParts.set(pin[2],[]);netParts.get(pin[2]).push([p,i,pin]);}));
+  netsByName=new Map(Object.entries(D.nets).map(([n,v])=>[v.toUpperCase(),+n]));
+  selected=null;net=null;rotation=0;mirror=false;q.value='';
+  document.getElementById('boardInfo').textContent=fileName+' · '+(D.format||'Boardview')+' · '+D.parts.length.toLocaleString('en-US')+' components · '+D.pinCount.toLocaleString('en-US')+' pins · '+Object.keys(D.nets).length.toLocaleString('en-US')+' nets';
+  document.getElementById('dropZone').hidden=true;
+  title.textContent='Board details';
+  details.innerHTML='<p class="hint">Search for a component or electrical net, or click a pin on the board. Drag to pan; scroll to zoom.</p>';const notice=document.getElementById('boardNotice');notice.textContent=D.notice||'';notice.hidden=!D.notice;
+  setControls(true);switchSide(1);fit();
+}
+let loadSequence=0, pendingFZ=null;
+async function openFile(file,key=null){
+  if(!file)return;
+  const token=++loadSequence,err=document.getElementById('fileError');
+  err.textContent='';document.getElementById('fzKeyPanel').hidden=true;pendingFZ=null;const picker=document.getElementById('filePicker');picker.textContent='Opening…';
+  try{
+    if(file.size>MAX_BYTES)throw Error('File exceeds 64 MiB.');const raw=new Uint8Array(await file.arrayBuffer());if(token!==loadSequence)return;
+    const board=await parseBoardFile(raw,file.name,key);if(token===loadSequence)loadBoard(board,file.name);
+  }catch(e){if(token===loadSequence){err.textContent='Could not open '+file.name+': '+e.message;if(e.needsFZKey||key){pendingFZ=file;document.getElementById('fzKeyPanel').hidden=false;}}}finally{if(token===loadSequence)picker.textContent='Choose file';}
+}
+document.getElementById('fzRetry').onclick=()=>{const keyInput=document.getElementById('fzKey'),key=keyInput.value;keyInput.value='';if(pendingFZ)openFile(pendingFZ,key);};document.getElementById('fzCancel').onclick=()=>{pendingFZ=null;document.getElementById('fzKey').value='';document.getElementById('fzKeyPanel').hidden=true;document.getElementById('fileError').textContent='';};
+const fileInput=document.getElementById('fileInput'),dropZone=document.getElementById('dropZone');
+document.getElementById('filePicker').onclick=document.getElementById('dropPicker').onclick=()=>fileInput.click();
+fileInput.onchange=()=>{const f=fileInput.files[0];fileInput.value='';openFile(f);};
+function hasFiles(e){return Array.from(e.dataTransfer?.types||[]).includes('Files')}
+window.addEventListener('dragover',e=>{if(hasFiles(e)){e.preventDefault();e.dataTransfer.dropEffect='copy';view.classList.add('dragging');dropZone.classList.add('dragging')}});
+window.addEventListener('dragleave',e=>{if(!e.relatedTarget){view.classList.remove('dragging');dropZone.classList.remove('dragging')}});
+window.addEventListener('drop',e=>{if(!hasFiles(e))return;e.preventDefault();view.classList.remove('dragging');dropZone.classList.remove('dragging');openFile(e.dataTransfer.files[0])});
+function esc(s){return String(s).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+function T(x,y){let a=x-cx,b=-(y-cy);if(mirror)a=-a;let cs=Math.cos(rotation),sn=Math.sin(rotation);return [W/2+scale*(a*cs-b*sn),H/2+scale*(a*sn+b*cs)]}
+function inv(x,y){let a=(x-W/2)/scale,b=(y-H/2)/scale,cs=Math.cos(rotation),sn=Math.sin(rotation);let xx=a*cs+b*sn,yy=-a*sn+b*cs;if(mirror)xx=-xx;return [cx+xx,cy-yy]}
+function resize(){const r=view.getBoundingClientRect(),d=Math.min(devicePixelRatio||1,2);W=r.width;H=r.height;c.width=Math.round(W*d);c.height=Math.round(H*d);ctx.setTransform(d,0,0,d,0,0);draw()}
+function renderPoly(points,fill,stroke){ctx.beginPath();points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.closePath();if(fill){ctx.fillStyle=fill;ctx.fill()}if(stroke){ctx.strokeStyle=stroke;ctx.stroke()}}
+function visible(p){return p[5]===side||p[5]===0||p[6].some(k=>k[3]===side)}
+function draw(){if(!W||!H)return;if(!D){ctx.clearRect(0,0,W,H);return;}let swap=Math.abs(Math.sin(rotation))>.5;scale=zoom*Math.min((W-26)/(swap?D.height:D.width),(H-26)/(swap?D.width:D.height));ctx.clearRect(0,0,W,H);ctx.fillStyle='#0c1520';ctx.fillRect(0,0,W,H);ctx.lineWidth=1;renderPoly(D.outline.map(([x,y])=>T(x,side===2?D.height-y:y)),'#10333b','#4a9c9c');
+for(const p of D.parts){if(!visible(p))continue;let [name,x,y,x2,y2,ps,pins]=p;let pad=Math.min(35,Math.max(9,15/Math.max(zoom,1)));if(ps===side||ps===0){let pts=[[Math.min(x,x2)-pad,Math.min(y,y2)-pad],[Math.max(x,x2)+pad,Math.min(y,y2)-pad],[Math.max(x,x2)+pad,Math.max(y,y2)+pad],[Math.min(x,x2)-pad,Math.max(y,y2)+pad]].map(([a,b])=>T(a,b));let mid=T((x+x2)/2,(y+y2)/2);if(mid[0]<-100||mid[0]>W+100||mid[1]<-100||mid[1]>H+100)continue;const active=selected===p;ctx.lineWidth=active?2:0.65;renderPoly(pts,active?'#65401f':'#224b54',active?'#ffc65b':'#41757b');if(active||zoom>=4||Math.max(Math.abs(x2-x),Math.abs(y2-y))*scale>43){ctx.font=active?'bold 13px system-ui':'10px system-ui';ctx.textAlign='center';ctx.fillStyle=active?'#ffdb8d':'#c6e3dd';ctx.fillText(name,mid[0],mid[1]-6)}}
+for(let i=0;i<pins.length;i++){const k=pins[i];if(k[3]!==side&&k[3]!==0)continue;let [px,py]=T(k[0],k[1]);if(px<0||px>W||py<0||py>H)continue;let hi=net!==null&&k[2]===net;let r=hi?5:Math.max(1,Math.min(3.2,scale*10));ctx.beginPath();ctx.arc(px,py,r,0,Math.PI*2);ctx.fillStyle=hi?'#ffd05b':selected===p?'#fff0bd':'#93bfae';ctx.fill();if(hi){ctx.strokeStyle='#f8b333';ctx.lineWidth=1.4;ctx.stroke()}}}
+document.querySelector('#status').textContent=(side===1?'Top':'Bottom')+' · zoom '+zoom.toFixed(1)+'× · '+Math.round(rotation*180/Math.PI)%360+'°'+(mirror?' · mirrored':'')+(selected?' · '+selected[0]:'')+(net!==null?' · '+(D.nets[net]||net):'');}
+function switchSide(s){side=s;document.querySelector('#top').classList.toggle('active',s===1);document.querySelector('#bottom').classList.toggle('active',s===2);draw()}
+function fit(){zoom=1;cx=D.width/2;cy=D.height/2;draw()}
+function selectPart(p,focus=true){selected=p;net=null;if(focus){switchSide(p[5]===2?2:1);cx=(p[1]+p[3])/2;cy=(p[2]+p[4])/2;zoom=8}title.textContent=p[0]+' · '+(p[5]===2?'Bottom':'Top');details.innerHTML='<p class="muted">Select a pin to highlight its net.</p>'+p[6].map((k,i)=>'<button class="item" data-net="'+k[2]+'">Pin '+esc(k[4]||i+1)+' · '+esc(D.nets[k[2]]||'N/C')+'</button>').join('');draw()}
+function selectNet(n){if(n===0){net=null;draw();return;}net=n;title.textContent=D.nets[n]||'Net '+n;let list=netParts.get(n)||[];details.innerHTML='<p class="muted">'+list.length+' connected pins · select a pin to center it.</p>'+list.map(([p,i,k],j)=>'<button class="item" data-netpin="'+j+'">'+esc(p[0])+' · pin '+esc(k[4]||i+1)+' · '+(k[3]===2?'Bottom':'Top')+'</button>').join('');draw()}
+function find(s){if(!D)return;let t=s.trim().toUpperCase();if(!t)return;if(names.has(t)){selectPart(names.get(t));return}if(netsByName.has(t)){selected=null;selectNet(netsByName.get(t));return}let p=D.parts.filter(p=>p[0].toUpperCase().includes(t)).slice(0,80),n=Object.entries(D.nets).filter(([i,v])=>v.toUpperCase().includes(t)).slice(0,40);title.textContent='Search results';details.innerHTML=p.map(p=>'<button class="item" data-find="'+esc(p[0])+'">'+esc(p[0])+'</button>').join('')+n.map(([i,v])=>'<button class="item" data-net="'+i+'">'+esc(v)+'</button>').join('')||'<p>No results.</p>'}
+document.querySelector('#find').onclick=()=>find(q.value);q.onkeydown=e=>{if(e.key==='Enter')find(q.value)};details.onclick=e=>{let b=e.target.closest('button');if(!b)return;if(b.dataset.find){q.value=b.dataset.find;find(q.value)}else if(b.dataset.net!==undefined)selectNet(+b.dataset.net);else if(b.dataset.netpin!==undefined){let [p,i,k]=netParts.get(net)[+b.dataset.netpin];selected=p;switchSide(k[3]===2?2:1);cx=k[0];cy=k[1];zoom=10;draw()}};
+document.querySelector('#top').onclick=()=>{switchSide(1);fit()};document.querySelector('#bottom').onclick=()=>{switchSide(2);fit()};document.querySelector('#rotate').onclick=()=>{rotation+=Math.PI/2;draw()};document.querySelector('#mirror').onclick=()=>{mirror=!mirror;draw()};document.querySelector('#fit').onclick=fit;document.querySelector('#plus').onclick=()=>{zoom=Math.min(80,zoom*1.4);draw()};document.querySelector('#minus').onclick=()=>{zoom=Math.max(.5,zoom/1.4);draw()};document.querySelector('#clear').onclick=()=>{selected=null;net=null;title.textContent='No selection';details.innerHTML='<p class="hint">Search for a component or net.</p>';draw()};
+c.addEventListener('wheel',e=>{if(!D)return;e.preventDefault();let r=c.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,before=inv(x,y);zoom=Math.max(.5,Math.min(80,zoom*Math.exp(-e.deltaY*.002)));draw();let after=inv(x,y);cx+=before[0]-after[0];cy+=before[1]-after[1];draw()},{passive:false});
+let drag=null;c.onpointerdown=e=>{if(!D)return;c.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,m:false};};c.onpointermove=e=>{if(!drag)return;let dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(Math.abs(dx)+Math.abs(dy)>2)drag.m=true;let a=inv(W/2,H/2),b=inv(W/2-dx,H/2-dy);cx+=b[0]-a[0];cy+=b[1]-a[1];drag.x=e.clientX;drag.y=e.clientY;draw()};c.onpointerup=e=>{if(!drag)return;let moved=drag.m;drag=null;if(moved)return;let r=c.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;let best=null,dist=12;for(let p of D.parts){if(!visible(p))continue;for(let i=0;i<p[6].length;i++){let k=p[6][i];if(k[3]!==side&&k[3]!==0)continue;let a=T(k[0],k[1]),d=Math.hypot(x-a[0],y-a[1]);if(d<dist){dist=d;best=[p,k]}}}if(best){selectPart(best[0],false);selectNet(best[1][2])}};
+new ResizeObserver(resize).observe(view);resize();
+</script></body></html>
